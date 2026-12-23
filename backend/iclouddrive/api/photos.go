@@ -1802,16 +1802,18 @@ func classifySmartAlbums(master *photoRecord, asset *photoRecord) []string {
 // deduplicateFilenames renames ALL photos with colliding filenames by appending
 // the full masterID (CloudKit recordName) before the extension. Every duplicate
 // gets the suffix so filenames are stable when photos are added or removed
+// Names are compared ignoring case, as a case-insensitive destination (macOS,
+// Windows) could otherwise hold only one of DSC1.JPG and DSC1.jpg.
 // Unique filenames are untouched. Collision-free by construction since CloudKit
 // recordNames are unique. Same pattern as googlephotos which embeds the full
 // media item ID ({55+ chars}) in every filename
 func deduplicateFilenames(photos []*Photo) {
 	counts := make(map[string]int, len(photos))
 	for _, p := range photos {
-		counts[p.Filename]++
+		counts[strings.ToLower(p.Filename)]++
 	}
 	for _, p := range photos {
-		if counts[p.Filename] <= 1 {
+		if counts[strings.ToLower(p.Filename)] <= 1 {
 			continue
 		}
 		ext := path.Ext(p.Filename)

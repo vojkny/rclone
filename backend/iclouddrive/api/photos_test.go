@@ -1162,6 +1162,18 @@ func TestDeduplicateFilenames(t *testing.T) {
 		assert.Equal(t, "camphoto_001_CSL4Hs2Rz9rIO.jpg", photos[2].Filename)
 	})
 
+	t.Run("names differing only by case", func(t *testing.T) {
+		photos := []*Photo{
+			{ID: "masterA", Filename: "DSC00073.JPG"},
+			{ID: "masterB", Filename: "DSC00073.jpg"},
+			{ID: "masterC", Filename: "DSC00074.jpg"},
+		}
+		deduplicateFilenames(photos)
+		assert.Equal(t, "DSC00073_masterA.JPG", photos[0].Filename)
+		assert.Equal(t, "DSC00073_masterB.jpg", photos[1].Filename)
+		assert.Equal(t, "DSC00074.jpg", photos[2].Filename)
+	})
+
 	t.Run("no extension handled", func(t *testing.T) {
 		photos := []*Photo{
 			{ID: "masterA", Filename: "noext"},
