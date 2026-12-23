@@ -180,6 +180,8 @@ func TestFetchPhotosParallel_FetchesContinuationAfterShortPartition(t *testing.T
 	require.NoError(t, err)
 	assert.Len(t, photos, 2)
 	assert.Equal(t, int32(2), queryCalls.Load())
+}
+
 func TestGetPhotos_IncrementalCacheRefresh(t *testing.T) {
 	master := photoRecord{RecordName: "master-photo", RecordType: "CPLMaster"}
 	master.Fields.FilenameEnc = &ckStringField{Value: "photo.PNG", Type: "STRING"}
