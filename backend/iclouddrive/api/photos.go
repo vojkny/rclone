@@ -2032,8 +2032,10 @@ func (album *Album) buildPartitionQuery(startRank int) map[string]any {
 }
 
 // fetchPhotosParallel fetches all photos using parallel startRank partitions
-// Each partition is one API call with startRank EQUALS, no continuationMarker
-// Stride = photosQueryLimit/2 photos per partition (200 records = 100 photos)
+// Stride = photosQueryLimit/2 photos per partition. A photo can take more than
+// two records, so a partition may need several pages. iCloud keeps returning a
+// continuationMarker until the end of the album, not the end of the partition,
+// so stop as soon as the next partition's photos show up.
 func (album *Album) fetchPhotosParallel(ctx context.Context, totalPhotos int64) ([]*Photo, string, error) {
 	stride := photosQueryLimit / 2 // 100 photos per partition
 	numPartitions := int((totalPhotos + int64(stride) - 1) / int64(stride))
@@ -2046,7 +2048,7 @@ func (album *Album) fetchPhotosParallel(ctx context.Context, totalPhotos int64) 
 		totalPhotos, numPartitions, workers)
 
 	type partitionResult struct {
-		photos      []*Photo
+		records     []photoRecord
 		syncToken   string
 		recordCount int // raw record count to detect full pages
 		err         error
@@ -2078,6 +2080,7 @@ func (album *Album) fetchPhotosParallel(ctx context.Context, totalPhotos int64) 
 			var records []photoRecord
 			var syncToken string
 			var continuationMarker string
+			masters := 0
 			for {
 				if continuationMarker != "" {
 					query["continuationMarker"] = continuationMarker
@@ -2100,9 +2103,18 @@ func (album *Album) fetchPhotosParallel(ctx context.Context, totalPhotos int64) 
 				if continuationMarker == "" {
 					break
 				}
+				for _, record := range response.Records {
+					if record.RecordType == "CPLMaster" {
+						masters++
+					}
+				}
+				// The last partition runs to the end in case the count is stale
+				if masters > stride && idx < numPartitions-1 {
+					break
+				}
 			}
 			results[idx] = partitionResult{
-				photos:      parsePhotoRecords(records),
+				records:     records,
 				syncToken:   syncToken,
 				recordCount: len(records),
 			}
@@ -2111,6 +2123,7 @@ func (album *Album) fetchPhotosParallel(ctx context.Context, totalPhotos int64) 
 	wg.Wait()
 
 	// Merge results in order
+	var allRecords []photoRecord
 	var allPhotos []*Photo
 	var lastSyncToken string
 	var lastRecordCount int
@@ -2119,12 +2132,16 @@ func (album *Album) fetchPhotosParallel(ctx context.Context, totalPhotos int64) 
 		if r.err != nil {
 			return nil, "", r.err
 		}
-		allPhotos = appendNewPhotos(allPhotos, seen, r.photos)
+		allRecords = append(allRecords, r.records...)
 		if r.syncToken != "" {
 			lastSyncToken = r.syncToken
 		}
 		lastRecordCount = r.recordCount
 	}
+
+	// Parse all partitions together, as the last photo of a partition may have
+	// its asset record on a page that was not fetched
+	allPhotos = appendNewPhotos(allPhotos, seen, parsePhotoRecords(allRecords))
 
 	// Completeness: keep fetching until a partition returns fewer than
 	// resultsLimit records (partial page = last page). This handles stale

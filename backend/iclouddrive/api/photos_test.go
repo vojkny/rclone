@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"sync/atomic"
 	"testing"
 
@@ -227,6 +229,56 @@ func TestFetchPhotosParallel_DropsOverlapFromContinuation(t *testing.T) {
 	}
 	sort.Strings(names)
 	assert.Equal(t, []string{"one.jpg", "two.jpg"}, names)
+}
+
+func TestFetchPhotosParallel_StopsAtNextPartition(t *testing.T) {
+	// Every page but the last has a continuationMarker, like the real service
+	const total, perPage = 250, 66
+	var queryCalls atomic.Int32
+	ps := newHTTPTestPhotosService(t, "bounded-photo-partitions", func(w http.ResponseWriter, r *http.Request) {
+		var query struct {
+			ContinuationMarker string `json:"continuationMarker"`
+			Query              struct {
+				FilterBy []struct {
+					FieldName  string `json:"fieldName"`
+					FieldValue struct {
+						Value json.RawMessage `json:"value"`
+					} `json:"fieldValue"`
+				} `json:"filterBy"`
+			} `json:"query"`
+		}
+		require.NoError(t, readJSONBody(r, &query))
+		queryCalls.Add(1)
+		start := 0
+		for _, filter := range query.Query.FilterBy {
+			if filter.FieldName == "startRank" {
+				require.NoError(t, json.Unmarshal(filter.FieldValue.Value, &start))
+			}
+		}
+		if query.ContinuationMarker != "" {
+			var err error
+			start, err = strconv.Atoi(query.ContinuationMarker)
+			require.NoError(t, err)
+		}
+		end := min(start+perPage, total)
+		records := []any{}
+		for i := start; i < end; i++ {
+			records = append(records, continuationTestPhotoMasterRecord(fmt.Sprintf("photo-%d", i), fmt.Sprintf("%d.jpg", i)))
+		}
+		response := map[string]any{"records": records}
+		if end < total {
+			response["continuationMarker"] = strconv.Itoa(end)
+		}
+		writeJSON(t, w, response)
+	})
+	lib := &Library{service: ps, zoneID: "PrimarySync", area: areaPrivate}
+	album := &Album{Name: "test", ListType: "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted", Direction: "ASCENDING", lib: lib}
+
+	photos, _, err := album.fetchPhotosParallel(context.Background(), total)
+	require.NoError(t, err)
+	assert.Len(t, photos, total)
+	// Two pages for each full partition and one for the last
+	assert.Equal(t, int32(5), queryCalls.Load())
 }
 
 func TestGetPhotos_IncrementalCacheRefresh(t *testing.T) {
