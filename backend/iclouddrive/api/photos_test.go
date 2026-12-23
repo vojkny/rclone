@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync/atomic"
 	"testing"
 
@@ -180,6 +181,52 @@ func TestFetchPhotosParallel_FetchesContinuationAfterShortPartition(t *testing.T
 	require.NoError(t, err)
 	assert.Len(t, photos, 2)
 	assert.Equal(t, int32(2), queryCalls.Load())
+}
+
+func TestFetchPhotosParallel_DropsOverlapFromContinuation(t *testing.T) {
+	ctx := context.Background()
+	ps := newHTTPTestPhotosService(t, "overlapping-photo-partitions", func(w http.ResponseWriter, r *http.Request) {
+		var query struct {
+			ContinuationMarker string `json:"continuationMarker"`
+			Query              struct {
+				FilterBy []struct {
+					FieldName  string `json:"fieldName"`
+					FieldValue struct {
+						Value json.RawMessage `json:"value"`
+					} `json:"fieldValue"`
+				} `json:"filterBy"`
+			} `json:"query"`
+		}
+		require.NoError(t, readJSONBody(r, &query))
+		startRank := -1
+		for _, filter := range query.Query.FilterBy {
+			if filter.FieldName == "startRank" {
+				require.NoError(t, json.Unmarshal(filter.FieldValue.Value, &startRank))
+			}
+		}
+		switch {
+		case startRank == 0 && query.ContinuationMarker == "":
+			writeJSON(t, w, map[string]any{"records": []any{continuationTestPhotoMasterRecord("photo-1", "one.jpg")}, "continuationMarker": "more"})
+		case startRank == 0 && query.ContinuationMarker == "more":
+			// Runs on into the next partition
+			writeJSON(t, w, map[string]any{"records": []any{continuationTestPhotoMasterRecord("photo-2", "two.jpg")}})
+		case startRank == 100:
+			writeJSON(t, w, map[string]any{"records": []any{continuationTestPhotoMasterRecord("photo-2", "two.jpg")}})
+		default:
+			http.Error(w, "unexpected rank or marker", http.StatusInternalServerError)
+		}
+	})
+	lib := &Library{service: ps, zoneID: "PrimarySync", area: areaPrivate}
+	album := &Album{Name: "test", ListType: "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted", Direction: "ASCENDING", lib: lib}
+
+	photos, _, err := album.fetchPhotosParallel(ctx, 200)
+	require.NoError(t, err)
+	var names []string
+	for _, p := range photos {
+		names = append(names, p.Filename)
+	}
+	sort.Strings(names)
+	assert.Equal(t, []string{"one.jpg", "two.jpg"}, names)
 }
 
 func TestGetPhotos_IncrementalCacheRefresh(t *testing.T) {

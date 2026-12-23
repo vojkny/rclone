@@ -1977,6 +1977,27 @@ func parsePhotoRecords(records []photoRecord) []*Photo {
 	return photos
 }
 
+// photoKey identifies one downloadable resource of a photo
+type photoKey struct {
+	id, filename string
+}
+
+// appendNewPhotos appends the photos not already in seen to dst
+//
+// A partition that follows continuation markers can run on into the next
+// partition, so the same photo may be returned twice.
+func appendNewPhotos(dst []*Photo, seen map[photoKey]bool, photos []*Photo) []*Photo {
+	for _, p := range photos {
+		k := photoKey{p.ID, p.Filename}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		dst = append(dst, p)
+	}
+	return dst
+}
+
 // buildPartitionQuery constructs a CloudKit records/query body for a single
 // startRank EQUALS partition, including album-specific direction and filters
 func (album *Album) buildPartitionQuery(startRank int) map[string]any {
@@ -2093,11 +2114,12 @@ func (album *Album) fetchPhotosParallel(ctx context.Context, totalPhotos int64) 
 	var allPhotos []*Photo
 	var lastSyncToken string
 	var lastRecordCount int
+	seen := make(map[photoKey]bool)
 	for _, r := range results {
 		if r.err != nil {
 			return nil, "", r.err
 		}
-		allPhotos = append(allPhotos, r.photos...)
+		allPhotos = appendNewPhotos(allPhotos, seen, r.photos)
 		if r.syncToken != "" {
 			lastSyncToken = r.syncToken
 		}
@@ -2136,7 +2158,7 @@ func (album *Album) fetchPhotosParallel(ctx context.Context, totalPhotos int64) 
 			}
 		}
 		lastRecordCount = len(records)
-		allPhotos = append(allPhotos, parsePhotoRecords(records)...)
+		allPhotos = appendNewPhotos(allPhotos, seen, parsePhotoRecords(records))
 		nextRank += stride
 		needsTailCheck = lastRecordCount >= photosQueryLimit
 	}
